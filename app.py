@@ -7,17 +7,26 @@ Run with:
 Expects a folder (default: ./final_model) containing model.safetensors,
 config.json, tokenizer.json, generation_config.json.
 """
+import os
+
 import streamlit as st
 import torch
 from tokenizers import decoders
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoModelForCausalLM, PreTrainedTokenizerFast
 
 st.set_page_config(page_title="PyCoder", page_icon="🐍", layout="wide")
 
 
 @st.cache_resource(show_spinner="Loading model...")
 def load_model(model_path: str):
-    tok = AutoTokenizer.from_pretrained(model_path)
+    # Loaded explicitly rather than via AutoTokenizer: this repo only ships
+    # tokenizer.json (no tokenizer_config.json), and AutoTokenizer's class
+    # resolution can silently leave eos/pad/bos unresolved without it. Naming
+    # the special tokens here matches exactly what train_tokenizer.py set.
+    tok = PreTrainedTokenizerFast(
+        tokenizer_file=os.path.join(model_path, "tokenizer.json"),
+        bos_token="<|bos|>", eos_token="<|eos|>", pad_token="<|pad|>",
+    )
 
     # Fix a missing ByteLevel decoder if the tokenizer.json was saved without
     # one -- without this, generated text comes back as raw Ġ/Ċ subword
@@ -25,7 +34,10 @@ def load_model(model_path: str):
     if tok.backend_tokenizer.decoder is None:
         tok.backend_tokenizer.decoder = decoders.ByteLevel()
 
-    model = AutoModelForCausalLM.from_pretrained(model_path, torch_dtype=torch.float32)
+    # No explicit dtype kwarg: transformers versions disagree on whether
+    # it's called torch_dtype or dtype, and config.json already says
+    # float32, which is the default anyway.
+    model = AutoModelForCausalLM.from_pretrained(model_path)
     model.eval()
     return model, tok
 
@@ -33,14 +45,19 @@ def load_model(model_path: str):
 def sanity_check(model):
     """Rough check for an essentially-untrained export: RMSNorm weights
     should have moved well off their init value of 1.0, and linear-layer
-    std should have drifted past the init value (commonly 0.02)."""
-    layer0 = model.model.layers[0]
-    ln = layer0.input_layernorm.weight
-    q = layer0.self_attn.q_proj.weight
-    ln_spread = (ln.max() - ln.min()).item()
-    q_std = q.std().item()
-    looks_untrained = ln_spread < 0.02 and abs(q_std - 0.02) < 0.005
-    return looks_untrained, ln_spread, q_std
+    std should have drifted past the init value (commonly 0.02). Returns
+    None for the spread/std if the architecture doesn't match the expected
+    Llama-style layout, rather than crashing the app."""
+    try:
+        layer0 = model.model.layers[0]
+        ln = layer0.input_layernorm.weight
+        q = layer0.self_attn.q_proj.weight
+        ln_spread = (ln.max() - ln.min()).item()
+        q_std = q.std().item()
+        looks_untrained = ln_spread < 0.02 and abs(q_std - 0.02) < 0.005
+        return looks_untrained, ln_spread, q_std
+    except (AttributeError, IndexError):
+        return None, None, None
 
 
 st.title("🐍 PyCoder — local model tester")
@@ -68,7 +85,11 @@ if "model" not in st.session_state or load_clicked:
 model, tok = st.session_state.model, st.session_state.tok
 
 untrained, ln_spread, q_std = sanity_check(model)
-if untrained:
+if untrained is None:
+    st.caption(f"Loaded from `{st.session_state.model_path}` · "
+               f"(architecture doesn't match the expected Llama-style layout, "
+               f"skipping the untrained-weights check)")
+elif untrained:
     st.warning(
         f"⚠️ These weights look close to initialization (layernorm spread={ln_spread:.4f}, "
         f"q_proj std={q_std:.4f}) -- this may be an export of an untrained checkpoint rather "
@@ -89,7 +110,7 @@ if generate_clicked:
         gen_kwargs = dict(
             max_new_tokens=max_new_tokens,
             do_sample=do_sample,
-            pad_token_id=tok.eos_token_id,
+            pad_token_id=tok.pad_token_id,
         )
         if do_sample:
             gen_kwargs.update(temperature=temperature, top_k=top_k, top_p=top_p)
