@@ -21,18 +21,37 @@ st.set_page_config(page_title="PyCoder", page_icon="🐍", layout="wide")
 REQUIRED_FILES = ["model.safetensors", "config.json", "tokenizer.json", "generation_config.json"]
 
 
+def _is_valid_json_file(path: str) -> bool:
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            json.load(f)
+        return True
+    except (json.JSONDecodeError, OSError):
+        return False
+
+
 def ensure_model_files(local_dir: str, release_base_url: str):
-    """Download any missing model files from a GitHub release into local_dir.
-    Streamlit Cloud's container has no persistent filesystem from your repo
-    checkout beyond what's committed -- model.safetensors (~500MB) is too
-    big for a normal git push, so it's fetched at runtime instead, the same
-    way ckpt_0004618.pt.zip was pulled from a release earlier."""
+    """Download any missing/corrupt model files from a GitHub release into
+    local_dir. Streamlit Cloud's container has no persistent filesystem from
+    your repo checkout beyond what's committed -- model.safetensors (~500MB)
+    is too big for a normal git push, so it's fetched at runtime instead, the
+    same way ckpt_0004618.pt.zip was pulled from a release earlier.
+
+    Checks validity, not just existence: a prior failed download can leave a
+    corrupt .json file on disk that would otherwise be silently reused."""
     os.makedirs(local_dir, exist_ok=True)
-    missing = [f for f in REQUIRED_FILES if not os.path.isfile(os.path.join(local_dir, f))]
-    if not missing:
+    needed = []
+    for fname in REQUIRED_FILES:
+        path = os.path.join(local_dir, fname)
+        if not os.path.isfile(path):
+            needed.append(fname)
+        elif fname.endswith(".json") and not _is_valid_json_file(path):
+            os.remove(path)
+            needed.append(fname)
+    if not needed:
         return
 
-    for fname in missing:
+    for fname in needed:
         url = f"{release_base_url.rstrip('/')}/{fname}"
         dest = os.path.join(local_dir, fname)
         with st.spinner(f"Downloading {fname}..."):
@@ -69,11 +88,18 @@ def load_model(model_path: str, release_base_url: str = ""):
 
     # Checked explicitly first: PreTrainedTokenizerFast's own error for a
     # missing file is a generic "couldn't instantiate a backend tokenizer"
-    # message that doesn't say what actually went wrong.
-    missing = [f for f in REQUIRED_FILES if not os.path.isfile(os.path.join(model_path, f))]
-    if missing:
+    # message that doesn't say what actually went wrong. Validity, not just
+    # existence, since a corrupt leftover file should be reported clearly too.
+    problems = []
+    for fname in REQUIRED_FILES:
+        path = os.path.join(model_path, fname)
+        if not os.path.isfile(path):
+            problems.append(f"{fname} (missing)")
+        elif fname.endswith(".json") and not _is_valid_json_file(path):
+            problems.append(f"{fname} (exists but isn't valid JSON -- try deleting it and reloading)")
+    if problems:
         raise FileNotFoundError(
-            f"'{model_path}' is missing: {', '.join(missing)}. "
+            f"'{model_path}' has problems: {', '.join(problems)}. "
             f"Resolved to: {os.path.abspath(model_path)} -- check that's the right folder, "
             f"or fill in the GitHub release URL in the sidebar so it can be downloaded."
         )
