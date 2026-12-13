@@ -125,13 +125,19 @@ with st.sidebar:
     top_p = st.slider("Top-p (nucleus)", 0.1, 1.0, 0.95, step=0.05)
     do_sample = st.checkbox("Sample (uncheck for greedy decoding)", value=True)
 
-if "model" not in st.session_state or load_clicked:
+if load_clicked:
     try:
         st.session_state.model, st.session_state.tok = load_model(model_path, release_base_url)
         st.session_state.model_path = model_path
     except Exception as e:
+        st.session_state.pop("model", None)
+        st.session_state.pop("tok", None)
         st.error(f"Couldn't load model from '{model_path}': {e}")
-        st.stop()
+
+if "model" not in st.session_state:
+    st.info("Fill in the model folder (and release URL, if downloading) in the "
+             "sidebar, then click **Load / reload model**.")
+    st.stop()
 
 model, tok = st.session_state.model, st.session_state.tok
 
