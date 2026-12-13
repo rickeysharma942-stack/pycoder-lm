@@ -7,6 +7,7 @@ Run with:
 Expects a folder (default: ./final_model) containing model.safetensors,
 config.json, tokenizer.json, generation_config.json.
 """
+import json
 import os
 
 import requests
@@ -44,6 +45,21 @@ def ensure_model_files(local_dir: str, release_base_url: str):
             with open(dest, "wb") as f:
                 for chunk in resp.iter_content(chunk_size=1 << 20):
                     f.write(chunk)
+
+        if fname.endswith(".json"):
+            with open(dest, "r", encoding="utf-8", errors="replace") as f:
+                content = f.read()
+            try:
+                json.loads(content)
+            except json.JSONDecodeError as e:
+                snippet = content[:300].replace("\n", " ")
+                os.remove(dest)
+                raise RuntimeError(
+                    f"Downloaded {fname} from {url} but it isn't valid JSON ({e}). "
+                    f"First part of what was received: {snippet!r} -- this usually means "
+                    f"the URL returned an error/redirect page rather than the real file. "
+                    f"Double-check the release URL and that the asset is public."
+                )
 
 
 @st.cache_resource(show_spinner="Loading model...")
