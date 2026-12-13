@@ -4,3 +4,4 @@ transformers
 tokenizers
 safetensors
 streamlit
+requests

@@ -9,6 +9,7 @@ config.json, tokenizer.json, generation_config.json.
 """
 import os
 
+import requests
 import streamlit as st
 import torch
 from tokenizers import decoders
@@ -16,9 +17,51 @@ from transformers import AutoModelForCausalLM, PreTrainedTokenizerFast
 
 st.set_page_config(page_title="PyCoder", page_icon="🐍", layout="wide")
 
+REQUIRED_FILES = ["model.safetensors", "config.json", "tokenizer.json", "generation_config.json"]
+
+
+def ensure_model_files(local_dir: str, release_base_url: str):
+    """Download any missing model files from a GitHub release into local_dir.
+    Streamlit Cloud's container has no persistent filesystem from your repo
+    checkout beyond what's committed -- model.safetensors (~500MB) is too
+    big for a normal git push, so it's fetched at runtime instead, the same
+    way ckpt_0004618.pt.zip was pulled from a release earlier."""
+    os.makedirs(local_dir, exist_ok=True)
+    missing = [f for f in REQUIRED_FILES if not os.path.isfile(os.path.join(local_dir, f))]
+    if not missing:
+        return
+
+    for fname in missing:
+        url = f"{release_base_url.rstrip('/')}/{fname}"
+        dest = os.path.join(local_dir, fname)
+        with st.spinner(f"Downloading {fname}..."):
+            resp = requests.get(url, stream=True, timeout=120)
+            if resp.status_code != 200:
+                raise RuntimeError(
+                    f"Couldn't download {fname} from {url} (status {resp.status_code}). "
+                    f"Check the release URL and that the asset is named exactly '{fname}'."
+                )
+            with open(dest, "wb") as f:
+                for chunk in resp.iter_content(chunk_size=1 << 20):
+                    f.write(chunk)
+
 
 @st.cache_resource(show_spinner="Loading model...")
-def load_model(model_path: str):
+def load_model(model_path: str, release_base_url: str = ""):
+    if release_base_url:
+        ensure_model_files(model_path, release_base_url)
+
+    # Checked explicitly first: PreTrainedTokenizerFast's own error for a
+    # missing file is a generic "couldn't instantiate a backend tokenizer"
+    # message that doesn't say what actually went wrong.
+    missing = [f for f in REQUIRED_FILES if not os.path.isfile(os.path.join(model_path, f))]
+    if missing:
+        raise FileNotFoundError(
+            f"'{model_path}' is missing: {', '.join(missing)}. "
+            f"Resolved to: {os.path.abspath(model_path)} -- check that's the right folder, "
+            f"or fill in the GitHub release URL in the sidebar so it can be downloaded."
+        )
+
     # Loaded explicitly rather than via AutoTokenizer: this repo only ships
     # tokenizer.json (no tokenizer_config.json), and AutoTokenizer's class
     # resolution can silently leave eos/pad/bos unresolved without it. Naming
@@ -64,7 +107,15 @@ st.title("🐍 PyCoder — local model tester")
 
 with st.sidebar:
     st.header("Model")
-    model_path = st.text_input("Model folder", value="final_model")
+    model_path = st.text_input("Local model folder", value="/tmp/final_model")
+    release_base_url = st.text_input(
+        "GitHub release URL (optional)",
+        value="",
+        placeholder="https://github.com/<user>/<repo>/releases/download/<tag>",
+        help="If the files aren't already at the local folder above, they'll be "
+             "downloaded from here on first load. Leave blank if running locally "
+             "with the files already in place.",
+    )
     load_clicked = st.button("Load / reload model", use_container_width=True)
 
     st.header("Generation settings")
@@ -76,7 +127,7 @@ with st.sidebar:
 
 if "model" not in st.session_state or load_clicked:
     try:
-        st.session_state.model, st.session_state.tok = load_model(model_path)
+        st.session_state.model, st.session_state.tok = load_model(model_path, release_base_url)
         st.session_state.model_path = model_path
     except Exception as e:
         st.error(f"Couldn't load model from '{model_path}': {e}")
